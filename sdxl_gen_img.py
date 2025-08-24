@@ -13,6 +13,7 @@ import math
 import os
 import random
 import re
+import gc
 
 import diffusers
 import numpy as np
@@ -1489,12 +1490,16 @@ def main(args):
         files = glob.glob(args.ckpt)
         if len(files) == 1:
             args.ckpt = files[0]
-
+    device = get_preferred_device()
+    logger.info(f"preferred device: {device}")
+    model_dtype = sdxl_train_util.match_mixed_precision(args, dtype)
     (_, text_encoder1, text_encoder2, vae, unet, _, _) = sdxl_train_util._load_target_model(
-        args.ckpt, args.vae, sdxl_model_util.MODEL_VERSION_SDXL_BASE_V1_0, dtype
+        args.ckpt, args.vae, sdxl_model_util.MODEL_VERSION_SDXL_BASE_V1_0, dtype, device, model_dtype
     )
     unet: InferSdxlUNet2DConditionModel = InferSdxlUNet2DConditionModel(unet)
-
+    text_encoder1.to(dtype).to(device)
+    text_encoder2.to(dtype).to(device)
+    unet.to(dtype).to(device)
     # xformers、Hypernetwork対応
     if not args.diffusers_xformers:
         mem_eff = not (args.xformers or args.sdpa)
@@ -1621,7 +1626,7 @@ def main(args):
     #     scheduler.config.clip_sample = True
 
     # deviceを決定する
-    device = get_preferred_device()
+    
 
     # custom pipelineをコピったやつを生成する
     if args.vae_slices:
@@ -1651,13 +1656,9 @@ def main(args):
     vae.to(vae_dtype).to(device)
     vae.eval()
 
-    text_encoder1.to(dtype).to(device)
-    text_encoder2.to(dtype).to(device)
-    unet.to(dtype).to(device)
     text_encoder1.eval()
     text_encoder2.eval()
     unet.eval()
-
     # networkを組み込む
     if args.network_module:
         networks = []
@@ -2809,7 +2810,9 @@ def main(args):
                         num_sub_prompts,
                     ),
                 )
+                
                 if len(batch_data) > 0 and batch_data[-1].ext != b1.ext:  # バッチ分割必要？
+                    logger.info("Does this run? When number of prompts less than batch?")
                     process_batch(batch_data, highres_fix)
                     batch_data.clear()
 
@@ -2817,8 +2820,9 @@ def main(args):
                 if len(batch_data) == args.batch_size:
                     prev_image = process_batch(batch_data, highres_fix)[0]
                     batch_data.clear()
-
+                logger.info(f"Global Step: {global_step}")
                 global_step += 1
+                
 
             prompt_index += 1
 
@@ -3193,6 +3197,10 @@ def setup_parser() -> argparse.ArgumentParser:
         default=None,
         help="unsharp mask parameters for Gradual Latent: ksize, sigma, strength, target-x (1 means True). `3,0.5,0.5,1` or `3,1.0,1.0,0` is recommended /"
         + " Gradual Latentのunsharp maskのパラメータ: ksize, sigma, strength, target-x. `3,0.5,0.5,1` または `3,1.0,1.0,0` が推奨",
+    )
+    parser.add_argument("--full_fp16", action="store_true", help="Loading model in fp16")
+    parser.add_argument(
+        "--full_bf16", action="store_true", help="Loading model in bf16"
     )
 
     # # parser.add_argument(
